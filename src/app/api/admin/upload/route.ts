@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { isAdmin } from "@/lib/admin";
 export const runtime = "nodejs";
 const allowed = new Set(["grass", "stone", "wood", "glass"]);
+type CleanBlock = { type: "grass" | "stone" | "wood" | "glass"; x: number; y: number; z: number };
 export async function POST(request: NextRequest) {
   if (!(await isAdmin())) return NextResponse.json({ error: "Admin sign-in required." }, { status: 401 });
   if (!process.env.BLOB_READ_WRITE_TOKEN) return NextResponse.json({ error: "Vercel Blob is not configured. Add BLOB_READ_WRITE_TOKEN." }, { status: 503 });
@@ -18,18 +19,25 @@ export async function POST(request: NextRequest) {
     if (world.format !== "mcraft-world" || world.version !== 1 || world.blockSize !== 1 || !Array.isArray(world.blocks)) throw new Error("Unsupported MCRAFT file format.");
     if (world.blocks.length < 1 || world.blocks.length > 12000) throw new Error("World must contain between 1 and 12,000 cubes.");
     const occupied = new Set<string>();
+    const cleanBlocks: CleanBlock[] = [];
     for (const item of world.blocks) {
       if (!item || typeof item !== "object") throw new Error("Invalid cube entry.");
       const block = item as { type?: unknown; x?: unknown; y?: unknown; z?: unknown };
-      if (typeof block.type !== "string" || !allowed.has(block.type) || ![block.x, block.y, block.z].every((v) => typeof v === "number" && Number.isSafeInteger(v))) throw new Error("Invalid cube type or coordinates.");
-      const key = `${block.x},${block.y},${block.z}`;
+      const { type, x, y, z } = block;
+      if (typeof type !== "string" || !allowed.has(type) ||
+          typeof x !== "number" || typeof y !== "number" || typeof z !== "number" ||
+          ![x, y, z].every(Number.isSafeInteger) || [x, y, z].some((n) => Math.abs(n) > 10000)) {
+        throw new Error("Invalid cube type or coordinates.");
+      }
+      const key = `${x},${y},${z}`;
       if (occupied.has(key)) throw new Error("The world contains overlapping cubes.");
       occupied.add(key);
+      cleanBlocks.push({ type: type as CleanBlock["type"], x, y, z });
     }
     const clean = {
       format: "mcraft-world", version: 1, blockSize: 1,
       name: typeof world.name === "string" && world.name.trim() ? world.name.trim().slice(0, 60) : "MCRAFT World",
-      blocks: world.blocks
+      blocks: cleanBlocks
     };
     const blob = await put("myearth/world.mcraft", JSON.stringify(clean), {
       access: "public", addRandomSuffix: false, allowOverwrite: true,
